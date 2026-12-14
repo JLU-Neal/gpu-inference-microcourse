@@ -2,7 +2,7 @@
 
 关键词：Register · Global Memory · Shared Memory · Data Reuse · Stencil · Synchronization
 
-因此，今天从第 3 课接回正课，使用一个新的计算实例理解 GPU 内存层级，不需要提前补学 Triton。
+本篇用三点 Stencil 练习 GPU 内存层级：观察相邻输出如何复用输入，以及协作加载怎样减少重复读取。无需 Triton 基础。
 
 原讲义：[第 03 课：GPU 内存层级](03-gpu-memory-hierarchy.md)。
 
@@ -155,6 +155,7 @@ __global__ void stencilShared(
 #include <cstdio>
 #include <vector>
 #include <cstdlib>
+#include <cmath>
 
 // 在这里插入前面的 T 和 stencilShared
 
@@ -202,6 +203,7 @@ int main() {
     CHECK(cudaEventCreate(&start));
     CHECK(cudaEventCreate(&stop));
 
+    bool passed = true;
     for (int mode = 0; mode < 2; ++mode) {
         auto launch = [&]() {
             if (mode == 0)
@@ -212,6 +214,7 @@ int main() {
 
         // Warmup
         launch();
+        CHECK(cudaGetLastError());
         CHECK(cudaDeviceSynchronize());
 
         CHECK(cudaEventRecord(start));
@@ -226,6 +229,13 @@ int main() {
         float ms;
         CHECK(cudaEventElapsedTime(&ms, start, stop));
 
+        // 计时结束后独立验证：0xff 填充的 FP32 位模式是 NaN。
+        // 初始化和 Kernel 都在默认流，避免继承上一轮的输出。
+        CHECK(cudaMemsetAsync(y, 0xff, bytes, 0));
+        launch();
+        CHECK(cudaGetLastError());
+        CHECK(cudaDeviceSynchronize());
+
         CHECK(cudaMemcpy(result.data(), y, bytes,
                          cudaMemcpyDeviceToHost));
 
@@ -236,21 +246,25 @@ int main() {
                 + (i > 0 ? host[i-1] : 0)
                 + (i+1 < N ? host[i+1] : 0);
 
-            if (result[i] != expected)
+            if (!std::isfinite(result[i]) || result[i] != expected)
                 ++errors;
         }
 
         printf("%s: %.4f ms, errors=%d\n",
                mode == 0 ? "Naive" : "Shared",
                ms / 50, errors);
+        if (errors != 0) passed = false;
     }
 
     CHECK(cudaEventDestroy(start));
     CHECK(cudaEventDestroy(stop));
     CHECK(cudaFree(x));
     CHECK(cudaFree(y));
+    return passed ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 ```
+
+每种实现都在计时之外重置输出并单独运行一次。若某个线程漏写，那个位置仍是 NaN，即使另一种实现曾写对，也无法通过检查。
 
 编译并执行：
 
