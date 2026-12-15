@@ -31,7 +31,7 @@ Warp 内 Thread 0–31 分别读取 `input[0]` 到 `input[31]`。
 
 32 个线程，访问连续 128 Bytes
 
-4 个 32-byte Sector，128 Bytes 全部被利用
+起始地址按 32 B 对齐时，触及 4 个 32-byte Sector，128 Bytes 全部被利用
 
 ### 情况 B：跨步访问（Strided / Uncoalesced）
 
@@ -99,83 +99,111 @@ Strided
 下面的代码可以完整复制运行。
 
 ```cpp
-
 #include <cuda_runtime.h>
+#include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <vector>
 
-constexpr int SIDE = 4096;
-constexpr int N = SIDE * SIDE;
 constexpr int B = 256;
 
-// Kernel A：连续访存
-__global__ void coalesced(const float* in, float* out) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < N) out[i] = in[i] + 1.0f;
+void check(cudaError_t status) {
+    if (status != cudaSuccess) {
+        std::fprintf(stderr, "CUDA: %s\n", cudaGetErrorString(status));
+        std::exit(EXIT_FAILURE);
+    }
 }
 
-// Kernel B：跨行访存
-__global__ void strided(const float* in, float* out) {
+__global__ void coalesced(const float* in, float* out, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) out[i] = in[i] + 1.0f;
+}
+
+__global__ void strided(const float* in, float* out, int rows, int cols) {
     int tid = blockIdx.x * blockDim.x + threadIdx.x;
-    if (tid < N) {
-        int row = tid % SIDE;
-        int col = tid / SIDE;
-        int i = row * SIDE + col;
+    if (tid < rows * cols) {
+        int i = (tid % rows) * cols + tid / rows;
         out[i] = in[i] + 1.0f;
     }
 }
 
-float benchmark(bool bad, float* in, float* out) {
+void launch(bool stride, const float* in, float* out, int rows, int cols) {
+    int n = rows * cols;
+    int blocks = (n + B - 1) / B;
+    if (stride)
+        strided<<<blocks, B>>>(in, out, rows, cols);
+    else
+        coalesced<<<blocks, B>>>(in, out, n);
+    check(cudaGetLastError());
+}
+
+void validate(bool stride, const float* in, float* out,
+              const std::vector<float>& input, int rows, int cols) {
+    size_t bytes = input.size() * sizeof(float);
+    // 每次单独初始化输出；0xff 的 FP32 位模式是 NaN。
+    check(cudaMemset(out, 0xff, bytes));
+    launch(stride, in, out, rows, cols);
+    check(cudaDeviceSynchronize());
+
+    std::vector<float> result(input.size());
+    check(cudaMemcpy(result.data(), out, bytes, cudaMemcpyDeviceToHost));
+    for (size_t i = 0; i < input.size(); ++i) {
+        if (!std::isfinite(result[i]) || result[i] != input[i] + 1.0f) {
+            std::fprintf(stderr, "%s: mismatch at %zu\n",
+                         stride ? "Strided" : "Coalesced", i);
+            std::exit(EXIT_FAILURE);
+        }
+    }
+}
+
+float benchmark(bool stride, const float* in, float* out, int rows, int cols) {
     cudaEvent_t start, stop;
-    cudaEventCreate(&start);
-    cudaEventCreate(&stop);
+    check(cudaEventCreate(&start));
+    check(cudaEventCreate(&stop));
 
     constexpr int R = 20;
-    cudaEventRecord(start);
-
-    for (int r = 0; r < R; ++r) {
-        if (bad)
-            strided<<<N / B, B>>>(in, out);
-        else
-            coalesced<<<N / B, B>>>(in, out);
-    }
-
-    cudaEventRecord(stop);
-    cudaEventSynchronize(stop);
+    check(cudaEventRecord(start));
+    for (int r = 0; r < R; ++r) launch(stride, in, out, rows, cols);
+    check(cudaEventRecord(stop));
+    check(cudaEventSynchronize(stop));
 
     float ms = 0;
-    cudaEventElapsedTime(&ms, start, stop);
-    cudaEventDestroy(start);
-    cudaEventDestroy(stop);
+    check(cudaEventElapsedTime(&ms, start, stop));
+    check(cudaEventDestroy(start));
+    check(cudaEventDestroy(stop));
     return ms / R;
 }
 
-int main() {
+void run_case(int rows, int cols, bool timed) {
+    std::vector<float> input(rows * cols);
+    for (size_t i = 0; i < input.size(); ++i) {
+        // 在本实验的尺寸下，每个输入值都不同，且 +1 可精确表示。
+        input[i] = static_cast<float>(i);
+    }
+    size_t bytes = input.size() * sizeof(float);
     float *in, *out;
-    size_t bytes = size_t(N) * sizeof(float);
+    check(cudaMalloc(&in, bytes));
+    check(cudaMalloc(&out, bytes));
+    check(cudaMemcpy(in, input.data(), bytes, cudaMemcpyHostToDevice));
 
-    cudaMalloc(&in, bytes);
-    cudaMalloc(&out, bytes);
-    cudaMemset(in, 0, bytes);
+    // 每种实现单独校验所有元素；这些步骤不计时，也起到预热作用。
+    validate(false, in, out, input, rows, cols);
+    validate(true, in, out, input, rows, cols);
+    std::printf("%dx%d: validation passed\n", rows, cols);
 
-    // GPU 预热
-    coalesced<<<N / B, B>>>(in, out);
-    strided<<<N / B, B>>>(in, out);
-    cudaDeviceSynchronize();
+    if (timed) {
+        float good = benchmark(false, in, out, rows, cols);
+        float bad = benchmark(true, in, out, rows, cols);
+        std::printf("Coalesced: %.4f ms\nStrided:   %.4f ms\n", good, bad);
+        if (good > 0) std::printf("Ratio:     %.2fx\n", bad / good);
+    }
+    check(cudaFree(in));
+    check(cudaFree(out));
+}
 
-    float good = benchmark(false, in, out);
-    float bad = benchmark(true, in, out);
-
-    float check = 0;
-    cudaMemcpy(&check, out + N - 1,
-               sizeof(float), cudaMemcpyDeviceToHost);
-
-    printf("Coalesced: %.4f ms\n", good);
-    printf("Strided:   %.4f ms\n", bad);
-    printf("Ratio:     %.2fx\n", bad / good);
-    printf("Last value: %.1f\n", check);
-
-    cudaFree(in);
-    cudaFree(out);
+int main() {
+    run_case(257, 259, false);
+    run_case(4096, 4096, true);
 }
 ```
 
@@ -186,7 +214,7 @@ nvcc -O3 -std=c++17 coalescing.cu -o coalescing
 ./coalescing
 ```
 
-正确执行时 `Last value` 应为 `1.0`。
+应先看到 `257x259: validation passed` 和 `4096x4096: validation passed`。小矩阵既不是方阵，元素数也不是 block 大小的整数倍。若误用向下取整，最后 3 个逻辑线程不会启动；输出先填入 NaN，可以发现这些漏写，而不会读到上一次 Kernel 留下的正确值。
 
 `Coalesced`、`Strided` 和 `Ratio` 的具体数值由你的显卡决定，不应预先假定一个固定加速倍数。
 
@@ -194,7 +222,7 @@ nvcc -O3 -std=c++17 coalescing.cu -o coalescing
 
 这里首次使用 `cudaEventRecord()` 与 `cudaEventElapsedTime()` 测量 GPU 侧耗时，避免把 CPU 到 GPU 的数据拷贝也计入 Kernel 耗时。
 
-但仍有几个需要注意的点：两种 Kernel 的索引运算略有区别；重复运行可能受 L2 Cache 命中影响；GPU 时钟、温度也可能影响结果。因此这个实验用于初步观察，而不是严格的微架构基准测试。
+但仍有几个需要注意的点：两种 Kernel 同时改变了读取和写入的地址顺序，索引运算也有区别；重复运行可能受 L2 Cache 命中影响；GPU 时钟、温度也可能影响结果。因此这个实验用于初步观察，而不是严格的微架构基准测试。
 
 如果你的系统安装了 NVIDIA Nsight Compute，后续可以进一步用它观察 Global Load/Store 的 Sector 数量，直接验证是否存在不合并访存。
 
@@ -291,6 +319,23 @@ D. 32 个
 <summary>答案与解析</summary>
 
 B。起点从 sector 边界后 4 B 开始，128 B 有效地址跨过 5 个 32 B sector。
+
+</details>
+
+### 加练：投票掩码相同，访存就一样吗？
+
+假设 `x` 的起始地址按 32 B 对齐。一个完整 Warp 的 32 个 lane 先用 `__ballot_sync(0xffffffffu, predicate)` 投票，再只有谓词为真的 lane 各执行一次标量 `float` 读取。
+
+- A：lane 0–7 读取 `x[lane]`。
+- B：lane 0、4、…、28 读取 `x[lane]`。
+- C：lane 0–7 读取 `x[8 * lane]`。
+
+三种情况分别读取多少有效字节、触及多少个 32 B sector？
+
+<details>
+<summary>答案</summary>
+
+各读 8 个 float，也就是 32 B。用 `(4 * index) // 32` 计算相对于数组起点的 sector 编号，去重后分别得到 **1、4、8** 个 sector。A 和 C 的投票结果同为 `0x000000ff`，但掩码只说明哪些 lane 参与，不说明它们访问什么地址。这里计算的是单条读取指令触及的 sector，不是 HBM 流量或耗时。
 
 </details>
 
