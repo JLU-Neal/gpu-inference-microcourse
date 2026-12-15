@@ -61,7 +61,7 @@ Thread 0 读取 `shared[0]`，Thread 1 读取 `shared[32]`，Thread 2 读取 `sh
 
 硬件需要将这条访问请求拆分处理，导致执行开销增加。
 
-## 二、交互模拟：为什么 Padding +1 可以消除冲突？（2 分钟）
+## 二、静态练习：为什么 Padding +1 可以消除冲突？（2 分钟）
 
 假设有一个二维数组：
 
@@ -100,25 +100,13 @@ $$
 $$
 于是 32 个线程恰好映射到 32 个不同的 Bank。
 
-Shared Memory Bank 映射模拟器
+| 行宽（float） | 32 个 Lane 使用的 Bank 数 | 每个 Bank 最多收到的不同地址数 |
+|---:|---:|---:|
+| 32 | 1 | 32 |
+| 33 | 32 | 1 |
+| 34 | 16 | 2 |
 
-32 个线程读取 `tile[lane][0]`，调整每行的 float 数量。
-
-宽度 32
-
-宽度 33
-
-宽度 34
-
-实际使用的 Bank
-
-# / 32
-
-冲突程度
-
-# \-way
-
-每个 Lane 对应的 Bank
+**加练：同样 8 个 Lane，冲突一样吗？** 行宽取 34，各 Lane 读取 `tile[lane][0]`。比较 Lane 0–7 和 Lane 0–3、16–19。前者映射到 0、2、4、6、8、10、12、14，无冲突；后者两组都映射到 0、2、4、6，每个 Bank 有两个不同地址，形成 2-way 冲突。
 
 注意一个重要例外：如果 32 个线程都读取 `shared[0]` 这**同一个地址**，硬件可以通过 Broadcast 广播相同的数据，不会出现 32-way Bank Conflict。
 
@@ -136,11 +124,22 @@ Shared Memory Bank 映射模拟器
 ```cpp
 
 #include <cuda_runtime.h>
+#include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <vector>
 
 constexpr int BLOCKS = 512;
 constexpr int ITERS = 512;
 constexpr int REPEATS = 10;
+constexpr int N = BLOCKS * 32;
+
+void check(cudaError_t status) {
+    if (status != cudaSuccess) {
+        std::fprintf(stderr, "CUDA: %s\n", cudaGetErrorString(status));
+        std::exit(EXIT_FAILURE);
+    }
+}
 
 template<int PITCH>
 __global__ void bankKernel(float* output) {
@@ -164,64 +163,63 @@ __global__ void bankKernel(float* output) {
 }
 
 template<int PITCH>
-float benchmark(float* output) {
-    // 预热
+void launch(float* output) {
     bankKernel<PITCH><<<BLOCKS, 32>>>(output);
-    cudaDeviceSynchronize();
+    check(cudaGetLastError());
+}
+
+template<int PITCH>
+void validate(float* output) {
+    // 0xff 的 FP32 位模式是 NaN；独立验证，不让上一次的值掩盖漏写。
+    constexpr size_t bytes = N * sizeof(float);
+    check(cudaMemset(output, 0xff, bytes));
+    launch<PITCH>(output);
+    check(cudaDeviceSynchronize());
+
+    std::vector<float> actual(N);
+    check(cudaMemcpy(actual.data(), output, bytes, cudaMemcpyDeviceToHost));
+    for (int i = 0; i < N; ++i) {
+        float expected = float(ITERS * (i % 32 + 1));
+        if (!std::isfinite(actual[i]) || actual[i] != expected) {
+            std::fprintf(stderr, "Pitch %d: mismatch at %d\n", PITCH, i);
+            std::exit(EXIT_FAILURE);
+        }
+    }
+}
+
+template<int PITCH>
+float benchmark(float* output) {
+    // 预热和正确性检查都在计时之外。
+    validate<PITCH>(output);
 
     cudaEvent_t start, stop;
-    cudaEventCreate(&start);
-    cudaEventCreate(&stop);
-
-    cudaEventRecord(start);
-
-    for (int i = 0; i < REPEATS; ++i) {
-        bankKernel<PITCH><<<BLOCKS, 32>>>(output);
-    }
-
-    cudaEventRecord(stop);
-    cudaEventSynchronize(stop);
+    check(cudaEventCreate(&start));
+    check(cudaEventCreate(&stop));
+    check(cudaEventRecord(start));
+    for (int i = 0; i < REPEATS; ++i) launch<PITCH>(output);
+    check(cudaEventRecord(stop));
+    check(cudaEventSynchronize(stop));
 
     float ms = 0;
-    cudaEventElapsedTime(&ms, start, stop);
-
-    cudaEventDestroy(start);
-    cudaEventDestroy(stop);
-
+    check(cudaEventElapsedTime(&ms, start, stop));
+    check(cudaEventDestroy(start));
+    check(cudaEventDestroy(stop));
     return ms / REPEATS;
 }
 
 int main() {
     float* output;
-    cudaError_t err = cudaMalloc(
-        &output, BLOCKS * 32 * sizeof(float));
-
-    if (err != cudaSuccess) {
-        printf("Allocation failed\n");
-        return 1;
-    }
+    check(cudaMalloc(&output, N * sizeof(float)));
 
     float t32 = benchmark<32>(output);
     float t33 = benchmark<33>(output);
 
-    err = cudaGetLastError();
-    if (err != cudaSuccess) {
-        printf("Kernel error: %s\n",
-               cudaGetErrorString(err));
-        cudaFree(output);
-        return 1;
-    }
+    std::printf("Both pitches passed full validation.\n");
+    std::printf("Pitch 32: %.4f ms\n", t32);
+    std::printf("Pitch 33: %.4f ms\n", t33);
+    if (t33 > 0) std::printf("Ratio: %.2fx\n", t32 / t33);
 
-    float sample = 0;
-    cudaMemcpy(&sample, output, sizeof(float),
-               cudaMemcpyDeviceToHost);
-
-    printf("Pitch 32: %.4f ms\n", t32);
-    printf("Pitch 33: %.4f ms\n", t33);
-    printf("Ratio: %.2fx\n", t32 / t33);
-    printf("Result check: %.1f\n", sample);
-
-    cudaFree(output);
+    check(cudaFree(output));
 }
 ```
 
@@ -232,13 +230,13 @@ nvcc -O3 -std=c++17 bank_conflict.cu -o bank_conflict
 ./bank_conflict
 ```
 
-预期 `Result check` 为 `512.0`。其他时间数据取决于 GPU 型号、编译器及运行条件。
+正确执行时，两种行宽都应通过全量校验；每个 Block 的首尾期望值分别为 512 和 16,384。耗时取决于 GPU 型号、编译器及运行条件。
 
 ### 应该观察什么？
 
 理论上，`PITCH=32` 的 Shared Memory Load 需要处理 32 个不同地址之间的 Bank 冲突，而 `PITCH=33` 没有这种冲突。因此后者通常具有更好的共享内存访问效率。
 
-但实际运行时间不一定恰好差 32 倍。这个 Benchmark 还包含循环指令、浮点加法、Kernel Launch 和其他执行开销，而且连续浮点累加也会形成数据依赖。
+但实际运行时间不一定恰好差 32 倍。两个版本的共享内存分配大小不同，初始化的共享内存写入也使用了不同的行宽。因此这个 Kernel 的耗时比值不能单独归因于循环内的读取。循环与累加本身也有开销。
 
 如果已安装 Nsight Compute，可以进一步执行：
 
