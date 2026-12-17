@@ -241,15 +241,19 @@ nvcc -O3 -std=c++17 roofline.cu -o roofline
 
 注意：这个实验不是严格的 HBM Roofline Benchmark。GPU Cache 可能复用数据，循环中的 FMA 又有数据依赖，导致执行受指令流水线限制。估算 FLOP 数也应在严谨 Profiling 时与编译器实际生成的指令核对。
 
-如果安装了 Nsight Compute，可以运行：
+如果安装了 Nsight Compute，可以分两次采集，每次只采一个预热后的 Kernel：
 
 ```bash
-ncu --section SpeedOfLight_RooflineChart \
-    --launch-count 2 \
-    --print-details all ./roofline
+# K=1：跳过 1 次预热，采集该配置的第 1 次正式 launch
+ncu --kernel-name regex:rooflineKernel --launch-skip 1 --launch-count 1 \
+    --section SpeedOfLight_RooflineChart --print-details all ./roofline
+
+# K=64：跳过 K=1 的 11 次 launch，以及 K=64 的 1 次预热
+ncu --kernel-name regex:rooflineKernel --launch-skip 12 --launch-count 1 \
+    --section SpeedOfLight_RooflineChart --print-details all ./roofline
 ```
 
-这个命令只收集前两个 Kernel Launch，两次都来自先执行的 `K=1`，不能用于比较 `K=1` 和 `K=64`。要比较两者，请分别只运行一个配置，或使用与你的 Nsight Compute 版本相符的 Kernel 过滤规则分别采集。
+`--launch-skip` 只数匹配过滤器的 launch。这里的 12 来自 `RUNS + 2`，修改循环次数后要一起调整。确认两份报告分别显示 `rooflineKernel<1>` 和 `rooflineKernel<64>`；如果当前版本找不到该 Section，可先用 `ncu --list-sections` 查看。命令按源码和工具文档核对，未在 GPU 上实测。Profiler 可能重放 Kernel，不要把采集期间的计时与直接运行 `./roofline` 得到的 CUDA Event 时间混用。
 
 ## 五、无 GPU 替代练习（1 分钟）
 
