@@ -151,6 +151,7 @@ $$
 ```cpp
 
 #include <cuda_runtime.h>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
@@ -174,7 +175,7 @@ struct Record {
 // 初始化逻辑内容相同的两种布局
 __global__ void init(Record* aos, float* soa) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
-    float v = float(i % 100);
+    float v = float(i) + 0.5f;
 
     aos[i] = {v, 1.0f, 2.0f, 3.0f};
 
@@ -249,18 +250,30 @@ int main() {
         // 逻辑有效带宽：每元素读取 4B，写入 4B
         double bandwidth = 8.0 * N / (ms * 1e6);
 
+        // 独立校验，不让上一轮输出掩盖漏写。0xff 的 FP32 位模式是 NaN。
+        // 清空、单次执行和拷贝均在计时区间之外。
+        CHECK(cudaMemset(out, 0xff, N * sizeof(float)));
+        launch();
+        CHECK(cudaGetLastError());
+        CHECK(cudaDeviceSynchronize());
         CHECK(cudaMemcpy(
-            result.data(), out, N*sizeof(float),
+            result.data(), out, N * sizeof(float),
             cudaMemcpyDeviceToHost
         ));
 
-        int errors = 0;
-        for (int i = 0; i < N; ++i)
-            errors += result[i] != 2.0f * (i % 100);
+        for (int i = 0; i < N; ++i) {
+            float expected = 2.0f * i + 1.0f;
+            if (!std::isfinite(result[i]) || result[i] != expected) {
+                std::fprintf(stderr, "%s[%d]: expected %.1f, got %.1f\n",
+                             mode == 0 ? "AoS" : "SoA",
+                             i, expected, result[i]);
+                return EXIT_FAILURE;
+            }
+        }
 
-        printf("%s: %.4f ms, %.2f GB/s, errors=%d\n",
+        printf("%s: %.4f ms, %.2f GB/s, errors=0\n",
                mode == 0 ? "AoS" : "SoA",
-               ms, bandwidth, errors);
+               ms, bandwidth);
     }
 
     CHECK(cudaEventDestroy(start));
@@ -278,7 +291,7 @@ nvcc -O3 -std=c++17 coalescing.cu -o coalescing
 ./coalescing
 ```
 
-两个版本都应该输出 `errors=0`。本实验需要约 144 MiB 的 GPU 数据存储空间，不包含 CUDA Runtime 的其他开销。
+两个版本都应该输出 `errors=0`。本例中的输入和预期结果可用 FP32 精确表示，逐项比较能同时发现漏写和读取错误索引。本实验需要约 144 MiB 的 GPU 数据存储空间，不包含 CUDA Runtime 的其他开销。
 
 ### 如何验证硬件确实进行了合并访存？
 
