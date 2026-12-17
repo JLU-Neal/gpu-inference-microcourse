@@ -110,7 +110,10 @@ __global__ void stencilGlobal(
 ```cpp
 
 #include <cuda_runtime.h>
+#include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <limits>
 
 constexpr int B = 256;
 
@@ -141,31 +144,49 @@ __global__ void stencilShared(
     }
 }
 
+void check(cudaError_t err) {
+    if (err != cudaSuccess) {
+        std::fprintf(stderr, "CUDA error: %s\n", cudaGetErrorString(err));
+        std::exit(EXIT_FAILURE);
+    }
+}
+
 int main() {
-    constexpr int N = 1024;
+    constexpr int N = 259; // 第二个 Block 只有 3 个有效输出
     float *x, *y;
 
-    cudaMallocManaged(&x, N * sizeof(float));
-    cudaMallocManaged(&y, N * sizeof(float));
+    check(cudaMallocManaged(&x, N * sizeof(float)));
+    check(cudaMallocManaged(&y, N * sizeof(float)));
 
-    for (int i = 0; i < N; ++i)
-        x[i] = 1.0f;
-
-    stencilShared<<<(N + B - 1) / B, B>>>(x, y, N);
-
-    cudaError_t err = cudaDeviceSynchronize();
-    if (err != cudaSuccess) {
-        printf("CUDA error: %s\n",
-               cudaGetErrorString(err));
-        return 1;
+    for (int i = 0; i < N; ++i) {
+        x[i] = float(i % 17 - 8);
+        y[i] = std::numeric_limits<float>::quiet_NaN();
     }
 
-    printf("y[0] = %.1f\n", y[0]);
-    printf("y[100] = %.1f\n", y[100]);
-    printf("y[1023] = %.1f\n", y[1023]);
+    stencilShared<<<(N + B - 1) / B, B>>>(x, y, N);
+    check(cudaGetLastError());
+    check(cudaDeviceSynchronize());
 
-    cudaFree(x);
-    cudaFree(y);
+    for (int i = 0; i < N; ++i) {
+        const float expected =
+            (i > 0 ? x[i - 1] : 0.0f) + x[i]
+            + (i + 1 < N ? x[i + 1] : 0.0f);
+        if (!std::isfinite(y[i]) || y[i] != expected) {
+            std::fprintf(stderr, "y[%d]: expected %.1f, got %.1f\n",
+                         i, expected, y[i]);
+            check(cudaFree(x));
+            check(cudaFree(y));
+            return EXIT_FAILURE;
+        }
+    }
+
+    std::printf("y[0] = %.1f\n", y[0]);
+    std::printf("y[255] = %.1f\n", y[255]);
+    std::printf("y[256] = %.1f\n", y[256]);
+    std::printf("y[258] = %.1f\n", y[258]);
+    check(cudaFree(x));
+    check(cudaFree(y));
+    std::printf("Validation passed: %d outputs\n", N);
 }
 ```
 
@@ -179,10 +200,14 @@ nvcc -O2 stencil.cu -o stencil
 **预期输出**
 
 ```text
-y[0] = 2.0
-y[100] = 3.0
-y[1023] = 2.0
+y[0] = -15.0
+y[255] = -7.0
+y[256] = -21.0
+y[258] = -11.0
+Validation passed: 259 outputs
 ```
+
+变动的输入能暴露相邻元素取错的问题；全量校验能发现打印样本之外的错误。这里是可精确表示的小整数，所以可以直接比较浮点值。
 
 ### 这里有哪些新知识？
 
@@ -190,7 +215,7 @@ y[1023] = 2.0
 
 `__syncthreads()` 是一个 Block 级同步屏障，确保所有线程完成加载之后，才能读取邻居放入 Shared Memory 的数据。
 
-注意：不能把 `__syncthreads()` 随意放到只有部分线程进入的条件分支中，否则可能导致无法正确同步。这里把它放在所有线程都会经过的位置。
+注意：不能把 `__syncthreads()` 随意放到只有部分线程进入的条件分支中，否则可能导致无法正确同步。这里把它放在所有线程都会经过的位置。第二个 Block 只有 3 个线程写输出，但完整 Block 仍执行加载与同步，无效中心位置先填 0，再用 `i < n` 保护写回。
 
 ## 四、无 GPU 替代练习（1 分钟）
 
