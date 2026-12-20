@@ -70,29 +70,12 @@ $$
 
 现在每个 Block 使用 256 个线程，观察不同 Register 数量的影响。
 
-Register Pressure 与 Occupancy 模拟器
-
-每线程使用的 Registers
-
-> **Slider**
->
-> Current value unavailable.
->
-> **Range:** 32 to 128
->
-> **Step:** 32
->
-> **Scale labels:** 32 — 32 · 64 — 64 · 96 — 96 · 128 — 128
-
-驻留 Blocks
-
-驻留 Warps
-
-Occupancy
-
-# %
-
-理论 Warp 占用率 /64
+| Registers / 线程 | 驻留 Blocks / SM | 驻留 Warps / SM | 理论 Occupancy |
+| ---: | ---: | ---: | ---: |
+| 32 | 8 | 64 | 100% |
+| 64 | 4 | 32 | 50% |
+| 96 | 2 | 16 | 25% |
+| 128 | 2 | 16 | 25% |
 
 简化模型：假设没有 Shared Memory 限制，最多允许 8 个 256-thread Block 驻留，并忽略额外的寄存器分配粒度限制；真实结果取决于 GPU 架构。
 
@@ -247,6 +230,8 @@ nvcc -O3 -Xptxas=-v \
 
 `cudaOccupancyMaxActiveBlocksPerMultiprocessor()` 根据设备资源和 Kernel 配置计算每个 SM 最多可驻留多少个 Block，而不是测量真实执行期间的平均 Occupancy。
 
+**比较前先验证结果：** 上面的计时实验使用全零输入，且不验证输出。若要据此选择配置，请给两种编译版本相同的非均匀输入，在计时外用 NaN 初始化各自的输出缓冲区并单独运行一次，再逐元素比较 CPU 参考值，拒绝非有限值和超过误差范围的结果。否则漏写或下标错误可能被忽略。
+
 这是一个实验性 Kernel，具体 Register 数量受编译器、目标架构影响。你可能观察到 Occupancy 上升但执行反而变慢，也可能没有明显变化。不要预设固定的性能结果。
 
 想进一步分析，可以运行：
@@ -298,6 +283,10 @@ for regs in [32, 64, 96, 128]:
 请特别观察 96 和 128 Registers：两者在这个模型中都只有 25% Occupancy。这说明 **Register 数量与 Occupancy 不是线性关系，而是存在台阶效应**。
 
 有时减少几个 Register 没有任何效果，但跨过某个资源阈值，就可能突然多驻留一个 Block。
+
+**接上一课，不用 GPU：** [第 5 课实验](05-shared-memory-bank-conflicts.md) 启动了 512 个 Block，每个只有 32 个线程。为什么在 Compute Capability 8.6 的 GPU 上，只看 Block 数限制，每个 SM 的理论 Occupancy 也最多只有三分之一？
+
+**答案：** 512 是整个 Grid 的 Block 总数，不是单个 SM 能同时驻留的数量。根据 [NVIDIA Ampere 调优指南](https://docs.nvidia.com/cuda/ampere-tuning-guide/index.html#occupancy)，8.6 的每个 SM 同时最多驻留 16 个 Block、48 个 Warp。这里每个 Block 只有 1 个 Warp，因此上限为 $16\times1/48=33.3\%$。寄存器或共享内存还可能进一步降低上限；这不是实测 Occupancy，也不能用来推断 Bank Conflict 的耗时。
 
 ## 五、真实工程场景：FlashAttention 与 Tensor Core Kernel（1 分钟）
 
