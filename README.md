@@ -27,6 +27,7 @@
 - [第 03 课：用三点 Stencil 理解数据复用](03-memory-reuse-stencil.md)
 - [第 04 课：用 AoS 与 SoA 理解合并访存](04-aos-soa-coalescing-practice.md)
 - [第 05 课：用 AoS 与 SoA 理解 Shared Memory Bank Conflict](05-shared-aos-soa-bank-conflicts-practice.md)
+- [第 06 课：用指针追踪与 Warp 调度理解 Occupancy](06-warp-stalls-occupancy-practice.md)
 
 ## 实验环境
 
