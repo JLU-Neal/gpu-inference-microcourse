@@ -109,25 +109,20 @@ $$
 
 ### 亲手计算不同 Kernel 的性能上限
 
-**Arithmetic Intensity**
+**先算再对答案：** 假设峰值算力为 60 TFLOP/s、HBM 带宽为 1 TB/s。算术强度 $I$ 分别为 1、60、120 FLOP/B 时，理论性能上限各是多少？
 
-## FLOP/B
+<details>
+<summary>查看答案</summary>
 
-> **Slider**
->
-> Current value unavailable.
->
-> **Range:** 1 to 120
->
-> **Step:** 1
->
-> **Scale labels:** 1 — 1 · 60 — 60 · 120 — 120
+用 $P_{\max}(I)=\min(60,1\times I)$ 计算，以 TFLOP/s 为单位：
 
-Roofline 计算吞吐上限
+| 算术强度（FLOP/B） | 理论性能上限（TFLOP/s） | 哪个上限更严格 |
+| ---: | ---: | --- |
+| 1 | 1 | 带宽上限 |
+| 60 | 60 | 带宽与算力上限相交 |
+| 120 | 60 | 算力上限 |
 
-# TFLOP/s
-
-min(60, 1 × \) =  TFLOP/s
+</details>
 
 这个模型仅考虑两个理想峰值，不包含访存延迟、指令依赖、Occupancy、Kernel Launch 等其他性能限制。
 
