@@ -28,6 +28,7 @@
 - [第 04 课：用 AoS 与 SoA 理解合并访存](04-aos-soa-coalescing-practice.md)
 - [第 05 课：用 AoS 与 SoA 理解 Shared Memory Bank Conflict](05-shared-aos-soa-bank-conflicts-practice.md)
 - [第 06 课：用指针追踪与 Warp 调度理解 Occupancy](06-warp-stalls-occupancy-practice.md)
+- [第 07 课：用 Kernel Fusion 理解 Roofline 与算术强度](07-roofline-fusion-practice.md)
 
 ## 实验环境
 
