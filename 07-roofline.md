@@ -257,13 +257,16 @@ ncu --kernel-name regex:rooflineKernel --launch-skip 12 --launch-count 1 \
 ```python
 
 def roofline(peak_tflops, bandwidth_tb, intensity):
-    ridge = peak_tflops / bandwidth_tb
-    ceiling = min(peak_tflops, bandwidth_tb * intensity)
+    memory_ceiling = bandwidth_tb * intensity
+    ceiling = min(peak_tflops, memory_ceiling)
 
-    bottleneck = (
-        "Memory-Bound"
-        if intensity < ridge else "Compute Ceiling"
-    )
+    # 比较理论上限，不是实测的瓶颈诊断
+    if memory_ceiling < peak_tflops:
+        bottleneck = "Bandwidth Ceiling"
+    elif memory_ceiling > peak_tflops:
+        bottleneck = "Compute Ceiling"
+    else:
+        bottleneck = "Ridge Point"
     return ceiling, bottleneck
 
 peak = 60
