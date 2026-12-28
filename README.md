@@ -30,6 +30,7 @@
 - [第 06 课：用指针追踪与 Warp 调度理解 Occupancy](06-warp-stalls-occupancy-practice.md)
 - [第 07 课：用 Kernel Fusion 理解 Roofline 与算术强度](07-roofline-fusion-practice.md)
 - [第 08 课：用 Nsight 理解 Kernel Launch 与同步开销](08-nsight-profiling-launch-practice.md)
+- [第 09 课：非方阵 GEMM 与 Block Tiling](09-non-square-gemm-tiling-practice.md)
 
 ## 实验环境
 
