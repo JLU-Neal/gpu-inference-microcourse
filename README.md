@@ -31,6 +31,7 @@
 - [第 07 课：用 Kernel Fusion 理解 Roofline 与算术强度](07-roofline-fusion-practice.md)
 - [第 08 课：用 Nsight 理解 Kernel Launch 与同步开销](08-nsight-profiling-launch-practice.md)
 - [第 09 课：非方阵 GEMM 与 Block Tiling](09-non-square-gemm-tiling-practice.md)
+- [第 10 课：二维 Register Tiling 与 Outer Product](10-register-tiling-outer-product-practice.md)
 
 ## 实验环境
 
